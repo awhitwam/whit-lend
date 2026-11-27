@@ -882,7 +882,11 @@ export async function buildScheduleOptions(loan, { asOf = new Date(), transactio
       .filter(t => !t.is_deleted && t.type === 'Repayment' && (t.principal_applied || 0) > 0)
       .sort((a, b) => new Date(b.date) - new Date(a.date))[0];
 
-    const endDate = toDateOnly(lastPrincipalPayment?.date || loan.settlement_date);
+    // settlement_date is the authoritative redemption date: settling marks every remaining
+    // schedule row Paid and writes off the outstanding interest, so the schedule has to cover
+    // the period up to settlement. The last principal repayment is only a fallback, for loans
+    // closed before settlement_date was recorded (migration 090).
+    const endDate = toDateOnly(loan.settlement_date || lastPrincipalPayment?.date);
     return endDate ? { endDate, duration } : { duration };
   }
 

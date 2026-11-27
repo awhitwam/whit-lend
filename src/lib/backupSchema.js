@@ -257,8 +257,8 @@ export const tableSchemas = {
               'penalty_rate', 'penalty_rate_from', 'period', 'principal_amount', 'principal_paid',
               'principal_remaining', 'product_id', 'product_name', 'product_type',
               'restructured_from_loan_id', 'restructured_from_loan_number', 'roll_up_amount',
-              'roll_up_amount_override', 'roll_up_length', 'start_date', 'status', 'total_charges',
-              'total_interest', 'total_repayable'],
+              'roll_up_amount_override', 'roll_up_length', 'settlement_date', 'start_date',
+              'status', 'total_charges', 'total_interest', 'total_repayable'],
     required: ['borrower_id', 'duration', 'principal_amount', 'product_id', 'start_date'],
     defaults: {
       status: 'Live',

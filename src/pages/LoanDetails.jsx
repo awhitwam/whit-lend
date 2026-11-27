@@ -712,6 +712,9 @@ export default function LoanDetails() {
       // 3. Update loan: status to Closed, zero balances
       await api.entities.Loan.update(loanId, {
         status: 'Closed',
+        // Persisted so buildScheduleOptions can stop the schedule at the actual redemption
+        // date. No ledger transaction is created here, so this is the only queryable record.
+        settlement_date: settlementDate,
         principal_paid: loanTotalPrincipal,
         interest_paid: (loan.interest_paid || 0) + interestOS,
         principal_remaining: 0,

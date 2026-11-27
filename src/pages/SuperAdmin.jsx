@@ -488,7 +488,7 @@ export default function SuperAdmin() {
       while (hasMore) {
         const { data: batch, error } = await supabase
           .from('loans')
-          .select('id, loan_number, status, duration, auto_extend, settlement_date')
+          .select('id, loan_number, status, duration, auto_extend')
           .eq('organization_id', selectedOrgForSchedules)
           .eq('status', 'Live')
           .eq('is_deleted', false)
