@@ -116,9 +116,22 @@ export default function AccountantReport() {
     enabled: !!currentOrganization
   });
 
+  const { data: internalTransfers = [], isLoading: loadingInternalTransfers } = useQuery({
+    queryKey: ['internal-transfers-all', currentOrganization?.id],
+    queryFn: () => api.entities.InternalTransfer.listAll('-date'),
+    enabled: !!currentOrganization
+  });
+
+  const { data: internalAccounts = [], isLoading: loadingInternalAccounts } = useQuery({
+    queryKey: ['internal-accounts-all', currentOrganization?.id],
+    queryFn: () => api.entities.InternalAccount.listAll('name'),
+    enabled: !!currentOrganization
+  });
+
   const isLoading = loadingBank || loadingRecon || loadingLoanTx || loadingLoans ||
                     loadingBorrowers || loadingInvTx || loadingInvestors || loadingExpenses ||
-                    loadingExpenseTypes || loadingInterest || loadingOtherIncome;
+                    loadingExpenseTypes || loadingInterest || loadingOtherIncome ||
+                    loadingInternalTransfers || loadingInternalAccounts;
 
   // Build lookup maps
   const loanMap = useMemo(() => {
@@ -174,6 +187,18 @@ export default function AccountantReport() {
     otherIncome.forEach(o => { map[o.id] = o; });
     return map;
   }, [otherIncome]);
+
+  const internalTransferMap = useMemo(() => {
+    const map = {};
+    internalTransfers.forEach(t => { map[t.id] = t; });
+    return map;
+  }, [internalTransfers]);
+
+  const internalAccountMap = useMemo(() => {
+    const map = {};
+    internalAccounts.forEach(a => { map[a.id] = a; });
+    return map;
+  }, [internalAccounts]);
 
   // Build reconciliation lookup by bank statement ID
   const reconByBankId = useMemo(() => {
@@ -325,6 +350,19 @@ export default function AccountantReport() {
         allocations.push({ ...blank, reconciledTo: 'Offset (Funds Returned)', entityDetails: '-' });
       }
 
+      // A transfer to one of our own accounts has no P&L entity to point at, so it would
+      // otherwise fall through with zero allocations and be reported as orphaned - and its
+      // full amount counted as unallocated. It is reconciled; it just nets to nothing.
+      if (allocations.length === 0 && re.reconciliation_type === 'internal_transfer') {
+        const transfer = internalTransferMap[re.internal_transfer_id];
+        const account = transfer ? internalAccountMap[transfer.internal_account_id] : null;
+        allocations.push({
+          ...blank,
+          reconciledTo: 'Internal Transfer',
+          entityDetails: account?.name || transfer?.description || '-'
+        });
+      }
+
       // Divide the reconciled amount across the legs of this row by their own values, so a mixed
       // capital + interest investor withdrawal doesn't report its bank amount twice
       const reconAmount = parseFloat(re.amount);
@@ -453,7 +491,7 @@ export default function AccountantReport() {
           };
         });
       });
-  }, [bankStatements, fromDate, toDate, sortOrder, reconByBankId, allocatedByTarget, loanTxMap, loanMap, borrowerMap, investorTxMap, investorMap, expenseMap, expenseTypeMap, interestMap, otherIncomeMap]);
+  }, [bankStatements, fromDate, toDate, sortOrder, reconByBankId, allocatedByTarget, loanTxMap, loanMap, borrowerMap, investorTxMap, investorMap, expenseMap, expenseTypeMap, interestMap, otherIncomeMap, internalTransferMap, internalAccountMap]);
 
   // Summary stats - counts are per bank entry, and credits/debits sum the first line of each
   // entry (the only line carrying the bank movement), not every allocation row

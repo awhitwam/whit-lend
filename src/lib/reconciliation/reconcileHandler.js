@@ -700,6 +700,95 @@ export async function createInternalTransfer({ bankEntry, internalAccount, descr
 }
 
 /**
+ * Record interest a savings pot earned.
+ *
+ * Unlike a transfer, this is not net-zero. Interest is credited straight into the pot and
+ * never touches the current account, so it never reaches the bank feed - which is the only
+ * route income normally takes into the books. Both halves are therefore written here:
+ *
+ *   other_income      - so it lands in the P&L
+ *   internal_transfer - kind 'interest', so the pot balance matches what the bank says
+ *
+ * There is no bank line and so no reconciliation_entries row; the statement reference is
+ * kept on the movement instead, which is what makes re-importing the same statement a
+ * no-op (see the partial unique index in 088_internal_account_interest.sql).
+ *
+ * @param {Object} params
+ * @param {Object} params.internalAccount - The pot that earned it
+ * @param {string} params.date - YYYY-MM-DD
+ * @param {number} params.amount - Positive
+ * @param {string} [params.description]
+ * @param {string} [params.reference] - Statement reference, for re-import detection
+ * @returns {Promise<Object>} The created transfer
+ */
+export async function createPotInterest({ internalAccount, date, amount, description, reference }) {
+  if (!internalAccount?.id) throw new Error('No internal account selected');
+
+  const value = Math.abs(parseFloat(String(amount)) || 0);
+  if (value <= 0) throw new Error('Interest amount must be greater than zero');
+  if (!date) throw new Error('Interest needs a date');
+
+  const label = description || `Interest - ${internalAccount.name}`;
+
+  // Income first: income without a balance bump is visible and fixable, whereas a balance
+  // bump with no income would silently overstate profit.
+  const income = await api.entities.OtherIncome.create({
+    date,
+    amount: value,
+    description: label
+  });
+
+  const created = await api.entities.InternalTransfer.create({
+    internal_account_id: internalAccount.id,
+    date,
+    amount: value,
+    direction: 'in',
+    kind: 'interest',
+    other_income_id: income.id,
+    description: label,
+    reference: reference || null
+  });
+
+  logReconciliationEvent(AuditAction.RECONCILIATION_CREATE, {
+    description: label,
+    amount: value,
+    type: 'pot_interest',
+    internal_account_id: internalAccount.id,
+    internal_account_name: internalAccount.name,
+    other_income_id: income.id
+  });
+
+  return created;
+}
+
+/**
+ * Remove a pot interest movement and the income row it created.
+ *
+ * Deleting only the movement would leave the income behind and overstate profit, so the
+ * two go together - the same pairing `unreconcile` enforces for records it created.
+ *
+ * @param {Object} transfer - The internal_transfers row, including other_income_id
+ * @returns {Promise<void>}
+ */
+export async function deletePotInterest(transfer) {
+  if (!transfer?.id) throw new Error('No movement to delete');
+
+  await api.entities.InternalTransfer.delete(transfer.id);
+
+  if (transfer.other_income_id) {
+    await api.entities.OtherIncome.delete(transfer.other_income_id);
+  }
+
+  logReconciliationEvent(AuditAction.RECONCILIATION_UNMATCH, {
+    description: transfer.description,
+    amount: transfer.amount,
+    type: 'pot_interest',
+    internal_account_id: transfer.internal_account_id,
+    other_income_id: transfer.other_income_id || null
+  });
+}
+
+/**
  * Un-reconcile a bank entry
  *
  * @param {Object} params
@@ -742,7 +831,7 @@ export async function unreconcile({ bankEntryId, reconciliationEntries, deleteCr
     reconciled_at: null
   });
 
-  logReconciliationEvent(AuditAction.RECONCILIATION_UNDO, {
+  logReconciliationEvent(AuditAction.RECONCILIATION_UNMATCH, {
     bank_statement_id: bankEntryId,
     entry_count: reconciliationEntries.length
   });

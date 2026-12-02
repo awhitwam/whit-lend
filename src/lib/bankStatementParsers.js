@@ -56,7 +56,7 @@ function parseUKDate(dateStr) {
  * - Amount: Integer (no decimals) for whole numbers, otherwise with decimals but no dot
  * - Description: lowercase, no spaces/special chars
  */
-function generateReference(date, amount, description) {
+export function generateReference(date, amount, description) {
   // Normalize date to DDMMYYYY format (backward compatible with existing data)
   let dateStr = '';
   if (date) {

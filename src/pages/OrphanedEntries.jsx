@@ -348,9 +348,11 @@ export default function OrphanedEntries() {
       }
       // Finally: Check if ALL entity FKs are NULL (completely orphaned record)
       else {
+        // internal_transfer_id counts as a link: a savings-pot movement is a legitimate
+        // reconciliation target, and omitting it reported every one of them as orphaned.
         const hasNoLinkedEntity = !re.expense_id && !re.loan_transaction_id &&
                                   !re.investor_transaction_id && !re.interest_id &&
-                                  !re.other_income_id;
+                                  !re.other_income_id && !re.internal_transfer_id;
         if (hasNoLinkedEntity) {
           isOrphaned = true;
           expectedType = re.reconciliation_type || 'unknown';

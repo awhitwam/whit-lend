@@ -1,5 +1,5 @@
 /**
- * Pins internal-account balances and bank-description matching.
+ * Pins internal-account balances, interest, statement classification and matching.
  *
  * Direction is relative to the pot, which is the easy thing to get backwards:
  *   'in'  - money placed into the pot   (a DEBIT on the bank statement)
@@ -9,8 +9,11 @@
  */
 
 import {
+  classifyPotStatementRows,
   internalAccountBalances,
+  internalAccountInterestTotal,
   internalAccountTotals,
+  statementClosingBalance,
   suggestInternalAccount
 } from '../src/lib/internalAccounts.js';
 
@@ -99,6 +102,126 @@ check('a short name does not match on its own',
   suggestInternalAccount('DEPOSIT FOR THE POT', [{ id: 's', name: 'Pot' }]), null);
 check('but a short explicit keyword does',
   suggestInternalAccount('REF SP TRANSFER', [{ id: 's', name: 'Pot', match_keyword: 'SP' }])?.id, 's');
+
+// --- Pot interest -----------------------------------------------------------
+// Interest is the one movement that is NOT net-zero: it raises the pot balance and is
+// also real income. It still has to sum like any other inbound movement.
+const withInterest = [
+  { internal_account_id: 'pot', amount: 81000, direction: 'in', kind: 'transfer' },
+  { internal_account_id: 'pot', amount: 53000, direction: 'in', kind: 'transfer' },
+  { internal_account_id: 'pot', amount: 232.12, direction: 'in', kind: 'interest' },
+  { internal_account_id: 'pot', amount: 330.8, direction: 'in', kind: 'interest' }
+];
+
+check('interest raises the balance',
+  internalAccountBalances(withInterest).get('pot'), 134562.92);
+check('interest is totalled on its own',
+  internalAccountInterestTotal(withInterest, 'pot'), 562.92);
+check('interest total ignores other accounts',
+  internalAccountInterestTotal(withInterest, 'reserve'), 0);
+check('a pot with no interest totals zero',
+  internalAccountInterestTotal(transfers, 'pot'), 0);
+
+// --- Statement classification -----------------------------------------------
+// On the POT statement the signs are inverted: money arriving is a CREDIT. The two
+// deposit rows are the same events already recorded from the current account side.
+const recorded = [
+  { id: 't1', internal_account_id: 'pot', date: '2026-10-06', amount: 81000, direction: 'in', kind: 'transfer' },
+  { id: 't2', internal_account_id: 'pot', date: '2026-10-23', amount: 53000, direction: 'in', kind: 'transfer' }
+];
+
+const statement = [
+  { statement_date: '2026-10-06', amount: 81000, transaction_type: 'Deposit from Main Account', description: 'From Current Account', balance: 81000, external_reference: 'r1' },
+  { statement_date: '2026-10-23', amount: 53000, transaction_type: 'Deposit from Main Account', description: 'From 360 Funding Ltd', balance: 134000, external_reference: 'r2' },
+  { statement_date: '2026-11-01', amount: 232.12, transaction_type: 'Interest income', description: 'Interest Income: REWARDS ACCOUNT SAVINGS POT', balance: 134232.12, external_reference: 'r3' },
+  { statement_date: '2026-12-01', amount: 330.8, transaction_type: 'Interest income', description: 'Interest Income: REWARDS ACCOUNT SAVINGS POT', balance: 134562.92, external_reference: 'r4' }
+];
+
+const classified = classifyPotStatementRows(statement, recorded, 'pot');
+
+check('a deposit already recorded is a mirror',
+  classified[0].classification, 'mirror');
+check('the mirror names the transfer it matched',
+  classified[0].matchedTransfer?.id, 't1');
+check('the second deposit matches its own transfer',
+  classified[1].matchedTransfer?.id, 't2');
+check('an interest row is classified as interest',
+  classified[2].classification, 'interest');
+check('interest is not flagged as already imported the first time',
+  classified[2].alreadyImported, false);
+check('every row is accounted for',
+  classified.length, 4);
+check('only the interest rows are importable',
+  classified.filter(c => c.classification === 'interest').length, 2);
+
+// Two identical deposits in the same week must not both match one recorded transfer.
+const twinRows = [
+  { statement_date: '2026-10-06', amount: 81000, transaction_type: 'Deposit', description: 'From Current Account', balance: 81000 },
+  { statement_date: '2026-10-07', amount: 81000, transaction_type: 'Deposit', description: 'From Current Account', balance: 162000 }
+];
+const twins = classifyPotStatementRows(twinRows, [recorded[0]], 'pot');
+check('one recorded transfer only absorbs one statement row',
+  twins[0].classification, 'mirror');
+check('the unmatched twin is not silently skipped',
+  twins[1].classification, 'unhandled');
+
+// The bank re-dating a payment must not turn it into a second movement.
+const reDated = classifyPotStatementRows(
+  [{ statement_date: '2026-10-09', amount: 81000, transaction_type: 'Deposit', description: 'x', balance: 81000 }],
+  [recorded[0]], 'pot');
+check('a transfer re-dated within the window is still a mirror',
+  reDated[0].classification, 'mirror');
+
+const farOff = classifyPotStatementRows(
+  [{ statement_date: '2026-10-20', amount: 81000, transaction_type: 'Deposit', description: 'x', balance: 81000 }],
+  [recorded[0]], 'pot');
+check('but outside the window it is not',
+  farOff[0].classification, 'unhandled');
+
+// Re-importing the same statement must be a no-op.
+const afterImport = [
+  ...recorded,
+  { id: 't3', internal_account_id: 'pot', date: '2026-11-01', amount: 232.12, direction: 'in', kind: 'interest', reference: 'r3' },
+  { id: 't4', internal_account_id: 'pot', date: '2026-12-01', amount: 330.8, direction: 'in', kind: 'interest', reference: 'r4' }
+];
+const reImported = classifyPotStatementRows(statement, afterImport, 'pot');
+check('re-importing flags the interest as already imported',
+  reImported[2].alreadyImported, true);
+check('and nothing is left to import',
+  reImported.filter(c => c.classification === 'interest' && !c.alreadyImported).length, 0);
+check('an interest movement is never mistaken for a transfer mirror',
+  reImported[2].classification, 'interest');
+
+// A statement with no usable references must still not double-count real income.
+const noRefs = statement.map(({ external_reference, ...rest }) => rest);
+const refless = classifyPotStatementRows(noRefs, afterImport, 'pot');
+check('interest is matched on date and amount when there is no reference',
+  refless[2].alreadyImported, true);
+check('and the second one too',
+  refless[3].alreadyImported, true);
+
+// An unrecognised row must surface rather than be imported or silently dropped.
+const withFee = classifyPotStatementRows(
+  [{ statement_date: '2026-11-15', amount: -12.5, transaction_type: 'Account fee', description: 'Monthly fee', balance: 134219.62 }],
+  recorded, 'pot');
+check('an unrecognised row is flagged for manual handling',
+  withFee[0].classification, 'unhandled');
+
+// --- Closing balance --------------------------------------------------------
+check('closing balance is the latest-dated row',
+  statementClosingBalance(statement)?.balance, 134562.92);
+check('closing balance carries its date',
+  statementClosingBalance(statement)?.date, '2026-12-01');
+check('row order does not matter',
+  statementClosingBalance([...statement].reverse())?.balance, 134562.92);
+check('a statement without balances returns null',
+  statementClosingBalance([{ statement_date: '2026-01-01', amount: 5, balance: null }]), null);
+check('an empty statement returns null',
+  statementClosingBalance([]), null);
+
+// The whole point: the computed balance must agree with what the bank says.
+check('imported statement reconciles to the bank',
+  internalAccountBalances(withInterest).get('pot'), statementClosingBalance(statement).balance);
 
 console.log(`\n${failures === 0 ? 'All checks passed.' : `${failures} check(s) FAILED.`}`);
 process.exit(failures === 0 ? 0 : 1);

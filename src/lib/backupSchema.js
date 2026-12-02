@@ -133,7 +133,7 @@ export const RESTORE_FK_FIELDS = {
   reconciliation_patterns: ['loan_id', 'investor_id', 'expense_type_id'],
   reconciliation_entries: ['bank_statement_id', 'loan_transaction_id', 'investor_transaction_id',
                            'expense_id', 'other_income_id', 'interest_id', 'internal_transfer_id'],
-  internal_transfers: ['internal_account_id'],
+  internal_transfers: ['internal_account_id', 'other_income_id'],
   accepted_orphans: ['entity_id'],  // polymorphic, handled specially
   organization_summary: [],  // keyed by organization_id, handled specially
   letter_templates: ['created_by'],  // auth user id, may be null
@@ -415,7 +415,8 @@ export const tableSchemas = {
   },
 
   internal_accounts: {
-    columns: ['created_at', 'created_by', 'description', 'id', 'is_active', 'match_keyword',
+    columns: ['created_at', 'created_by', 'description', 'id', 'is_active',
+              'last_statement_balance', 'last_statement_date', 'match_keyword',
               'name', 'organization_id', 'updated_at'],
     required: ['name'],
     defaults: {
@@ -425,9 +426,11 @@ export const tableSchemas = {
 
   internal_transfers: {
     columns: ['amount', 'created_at', 'created_by', 'date', 'description', 'direction', 'id',
-              'internal_account_id', 'organization_id', 'reference'],
+              'internal_account_id', 'kind', 'organization_id', 'other_income_id', 'reference'],
     required: ['amount', 'date', 'direction', 'internal_account_id'],
-    defaults: {}
+    defaults: {
+      kind: 'transfer',
+    }
   },
 
   accepted_orphans: {

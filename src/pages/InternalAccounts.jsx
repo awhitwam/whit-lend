@@ -3,8 +3,15 @@
  * money sitting in each.
  *
  * These are not investors and not expenses. Money moved into a pot has not left the
- * business, so none of these figures appear in the accountant or income & expenditure
- * reports - the balances here are simply where some of the cash currently is.
+ * business, so transfers do not appear in the accountant or income & expenditure reports -
+ * those balances are simply where some of the cash currently is.
+ *
+ * Interest is the exception, and the reason this page can import a statement. A pot that
+ * pays interest is earning money that never passes through the current account, so it
+ * never reaches the bank feed and so never reaches the books. Importing the pot's own
+ * statement is the only way to see it: transfers on it are already recorded from the
+ * current account's side and are skipped, and the interest is added here and booked as
+ * income. See PotStatementImportDialog.
  */
 
 import { useState, useMemo } from 'react';
@@ -18,12 +25,19 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Plus, PiggyBank, Edit, Trash2, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
+import { Plus, PiggyBank, Edit, Trash2, ArrowDownLeft, ArrowUpRight, Upload, Percent,
+         CheckCircle2, AlertTriangle } from 'lucide-react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { formatCurrency } from '@/components/loan/LoanCalculator';
 import EmptyState from '@/components/ui/EmptyState';
-import { internalAccountBalances, internalAccountTotals } from '@/lib/internalAccounts';
+import {
+  internalAccountBalances,
+  internalAccountInterestTotal,
+  internalAccountTotals
+} from '@/lib/internalAccounts';
+import PotStatementImportDialog from '@/components/internal-accounts/PotStatementImportDialog';
+import { deletePotInterest } from '@/lib/reconciliation/reconcileHandler';
 
 const EMPTY_FORM = { name: '', description: '', match_keyword: '' };
 
@@ -35,6 +49,7 @@ export default function InternalAccounts() {
   const [editingAccount, setEditingAccount] = useState(null);
   const [formData, setFormData] = useState(EMPTY_FORM);
   const [selectedAccountId, setSelectedAccountId] = useState(null);
+  const [importingAccount, setImportingAccount] = useState(null);
 
   const { data: accounts = [], isLoading } = useQuery({
     queryKey: ['internal-accounts', currentOrganization?.id],
@@ -61,6 +76,10 @@ export default function InternalAccounts() {
   );
   const selectedTotals = useMemo(
     () => internalAccountTotals(transfers, selectedAccountId),
+    [transfers, selectedAccountId]
+  );
+  const selectedInterest = useMemo(
+    () => internalAccountInterestTotal(transfers, selectedAccountId),
     [transfers, selectedAccountId]
   );
 
@@ -97,6 +116,27 @@ export default function InternalAccounts() {
     onError: () =>
       toast.error('Cannot delete an account that still has transfers against it. Unreconcile them first.')
   });
+
+  // Transfers are removed by unreconciling the bank line that created them. Interest has
+  // no bank line, so it is removed here - together with the income row it created, or the
+  // P&L would keep income for money the pot no longer shows.
+  const deleteInterestMutation = useMutation({
+    mutationFn: (transfer) => deletePotInterest(transfer),
+    onSuccess: () => {
+      invalidate();
+      toast.success('Interest removed, along with its income entry');
+    },
+    onError: (e) => toast.error(`Failed to remove: ${e.message}`)
+  });
+
+  const handleDeleteInterest = (transfer) => {
+    const amount = formatCurrency(Math.abs(parseFloat(transfer.amount) || 0));
+    if (window.confirm(
+      `Remove ${amount} of interest dated ${transfer.date}?\n\nThe matching income entry will be removed too.`
+    )) {
+      deleteInterestMutation.mutate(transfer);
+    }
+  };
 
   const openNew = () => {
     setEditingAccount(null);
@@ -150,8 +190,9 @@ export default function InternalAccounts() {
           </h1>
           <p className="text-sm text-slate-500 mt-1 max-w-2xl">
             Your own savings pots and reserve accounts. Money moved here has not left the
-            business, so it is excluded from income, expenditure and investor figures &mdash;
-            these balances just show where the cash is sitting.
+            business, so transfers are excluded from income, expenditure and investor
+            figures &mdash; these balances just show where the cash is sitting. Interest a
+            pot earns is different: that is real income, and it is booked as such.
           </p>
         </div>
         <div className="flex items-center gap-4">
@@ -188,7 +229,7 @@ export default function InternalAccounts() {
                   <TableHead>Bank description contains</TableHead>
                   <TableHead className="text-right">Movements</TableHead>
                   <TableHead className="text-right">Balance</TableHead>
-                  <TableHead className="w-24"></TableHead>
+                  <TableHead className="w-32"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -224,9 +265,34 @@ export default function InternalAccounts() {
                         balance < -0.01 ? 'text-red-600' : 'text-slate-900'
                       }`}>
                         {formatCurrency(balance)}
+                        {/* Checked against the last statement, so a missed movement shows
+                            up here instead of quietly understating the balance. */}
+                        {account.last_statement_balance != null && (() => {
+                          const stated = parseFloat(account.last_statement_balance) || 0;
+                          const agrees = Math.abs(balance - stated) < 0.01;
+                          return (
+                            <div className={`text-[11px] font-sans font-normal flex items-center gap-1 justify-end mt-0.5 ${
+                              agrees ? 'text-emerald-600' : 'text-amber-600'
+                            }`}>
+                              {agrees ? (
+                                <><CheckCircle2 className="w-3 h-3" /> matches statement</>
+                              ) : (
+                                <>
+                                  <AlertTriangle className="w-3 h-3" />
+                                  bank said {formatCurrency(stated)}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-1 justify-end">
+                          <Button variant="ghost" size="icon" className="h-8 w-8"
+                                  title="Import statement"
+                                  onClick={() => setImportingAccount(account)}>
+                            <Upload className="w-4 h-4" />
+                          </Button>
                           <Button variant="ghost" size="icon" className="h-8 w-8"
                                   onClick={() => openEdit(account)}>
                             <Edit className="w-4 h-4" />
@@ -256,18 +322,34 @@ export default function InternalAccounts() {
                 <p className="text-xs text-slate-500">
                   {formatCurrency(selectedTotals.in)} in &middot;{' '}
                   {formatCurrency(selectedTotals.out)} out &middot;{' '}
+                  {selectedInterest > 0 && (
+                    <>
+                      <span className="text-indigo-600">
+                        {formatCurrency(selectedInterest)} interest
+                      </span>
+                      {' '}&middot;{' '}
+                    </>
+                  )}
                   <span className="font-medium text-slate-700">
                     {formatCurrency(selectedTotals.balance)} held
                   </span>
                 </p>
               </div>
-              <Button variant="ghost" size="sm" onClick={() => setSelectedAccountId(null)}>
-                Close
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button variant="outline" size="sm"
+                        onClick={() => setImportingAccount(selectedAccount)}>
+                  <Upload className="w-3.5 h-3.5 mr-1" />
+                  Import statement
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setSelectedAccountId(null)}>
+                  Close
+                </Button>
+              </div>
             </div>
             {selectedTransfers.length === 0 ? (
               <div className="p-6 text-center text-sm text-slate-500">
-                No movements yet. File a bank entry against this account from Bank Reconciliation.
+                No movements yet. File a bank entry against this account from Bank
+                Reconciliation, or import this pot&rsquo;s own statement to pick up its interest.
               </div>
             ) : (
               <Table>
@@ -277,11 +359,15 @@ export default function InternalAccounts() {
                     <TableHead className="w-32">Direction</TableHead>
                     <TableHead>Description</TableHead>
                     <TableHead className="text-right w-32">Amount</TableHead>
+                    <TableHead className="w-12"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {selectedTransfers.map(t => {
                     const isIn = t.direction !== 'out';
+                    // Interest is money the pot made, not money moved from elsewhere, so
+                    // it is labelled apart from a transfer even though it also comes in.
+                    const isInterest = t.kind === 'interest';
                     return (
                       <TableRow key={t.id}>
                         <TableCell className="text-sm text-slate-600">
@@ -289,11 +375,13 @@ export default function InternalAccounts() {
                         </TableCell>
                         <TableCell>
                           <span className={`inline-flex items-center gap-1 text-xs font-medium ${
-                            isIn ? 'text-indigo-600' : 'text-emerald-600'
+                            isInterest ? 'text-violet-600' : isIn ? 'text-indigo-600' : 'text-emerald-600'
                           }`}>
-                            {isIn
-                              ? <><ArrowDownLeft className="w-3.5 h-3.5" /> Into pot</>
-                              : <><ArrowUpRight className="w-3.5 h-3.5" /> Back out</>}
+                            {isInterest
+                              ? <><Percent className="w-3.5 h-3.5" /> Interest</>
+                              : isIn
+                                ? <><ArrowDownLeft className="w-3.5 h-3.5" /> Into pot</>
+                                : <><ArrowUpRight className="w-3.5 h-3.5" /> Back out</>}
                           </span>
                         </TableCell>
                         <TableCell className="text-sm text-slate-600 truncate max-w-md">
@@ -303,6 +391,19 @@ export default function InternalAccounts() {
                           isIn ? 'text-slate-900' : 'text-emerald-600'
                         }`}>
                           {isIn ? '+' : '−'}{formatCurrency(Math.abs(parseFloat(t.amount) || 0))}
+                        </TableCell>
+                        <TableCell>
+                          {isInterest && (
+                            <Button
+                              variant="ghost" size="icon"
+                              className="h-7 w-7 text-slate-400 hover:text-red-600"
+                              title="Remove this interest and its income entry"
+                              disabled={deleteInterestMutation.isPending}
+                              onClick={() => handleDeleteInterest(t)}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
                         </TableCell>
                       </TableRow>
                     );
@@ -361,6 +462,17 @@ export default function InternalAccounts() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Statement import */}
+      {importingAccount && (
+        <PotStatementImportDialog
+          open={!!importingAccount}
+          account={importingAccount}
+          transfers={transfers}
+          onClose={() => setImportingAccount(null)}
+          onImported={invalidate}
+        />
+      )}
     </div>
   );
 }
